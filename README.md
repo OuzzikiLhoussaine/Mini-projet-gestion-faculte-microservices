@@ -249,7 +249,7 @@ Documentation interactive : [Swagger Filière](http://localhost:8081/swagger-ui/
 
 ## 8. Tests et résultats
 
-Les tests ci-dessous ont été réalisés localement avec Postman. Les codes observés correspondent aux résultats attendus du TP ; les captures figurent dans la section suivante. Des tests HTTP distincts ont également été réalisés en sandbox (`docs/resultats-sandbox.txt`).
+Les tests ci-dessous ont été réalisés localement avec Postman. Les codes observés correspondent aux résultats attendus du TP ; les captures figurent dans la section suivante. Des tests HTTP distincts ont également été réalisés en sandbox.
 
 | Test | Situation | Attendu | Observé |
 |---|---|---:|---:|
@@ -392,7 +392,7 @@ Les captures ci-dessous illustrent les observations locales. Les valeurs de jeto
 
 </details>
 
-Les autres captures et leur suivi sont disponibles dans [`docs/captures/`](docs/captures/) et [`docs/SUIVI_CAPTURES.md`](docs/SUIVI_CAPTURES.md).
+Les autres captures sont disponibles dans [`docs/captures/`](docs/captures/).
 
 ## 10. Captures IntelliJ et environnement
 
