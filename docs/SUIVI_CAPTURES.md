@@ -1,6 +1,6 @@
 # Suivi des captures
 
-Trente-neuf captures personnelles reçues à ce stade. Les captures Postman sont classées avant celles d'IntelliJ. Ne pas inclure de jetons JWT ou de clés privées dans le dépôt ; les jetons des captures de connexion ont été masqués avant enregistrement.
+Cinquante captures personnelles reçues à ce stade. Les captures Postman sont classées avant celles d'IntelliJ. Ne pas inclure de jetons JWT ou de clés privées dans le dépôt ; les jetons des captures de connexion ont été masqués avant enregistrement.
 
 | Nom | Contenu | Statut |
 |---|---|---|
@@ -43,4 +43,15 @@ Trente-neuf captures personnelles reçues à ce stade. Les captures Postman sont
 | B8_auth_demarre.png | Service d’authentification démarré | Reçue et enregistrée dans docs/captures/ |
 | C7_filiere_demarre.png | Service Filière démarré | Reçue et enregistrée dans docs/captures/ |
 | D8_etudiant_demarre.png | Service Étudiant démarré | Reçue et enregistrée dans docs/captures/ |
+| CODE_01_kafka_publisher.png | Publication Kafka après commit SQL | Reçue et enregistrée dans docs/captures/ |
+| CODE_02_kafka_consumer.png | Consommation Kafka et mise à jour de la projection | Reçue et enregistrée dans docs/captures/ |
+| CODE_03_jwt_validation.png | Validation JWT et conversion des rôles | Reçue et enregistrée dans docs/captures/ |
+| CODE_04_security_rules.png | Règles d’accès et correction /error | Reçue et enregistrée dans docs/captures/ |
+| CODE_05_etudiant_mapper.png | Construction de la réponse Étudiant enrichie | Reçue et enregistrée dans docs/captures/ |
+| CODE_06_jwt_creation.png | Claims JWT et signature RS256 | Reçue et enregistrée dans docs/captures/ |
+| CODE_07_etudiant_creation.png | Contrôle du CNE à la création | Reçue et enregistrée dans docs/captures/ |
+| CODE_08_etudiant_projection.png | Vérification de la projection et du statut actif | Reçue et enregistrée dans docs/captures/ |
+| STRUCTURE_01_auth.png | Arborescence du service Auth | Reçue et enregistrée dans docs/captures/ |
+| STRUCTURE_02_etudiant.png | Arborescence du service Étudiant | Reçue et enregistrée dans docs/captures/ |
+| STRUCTURE_03_filiere.png | Arborescence du service Filière | Reçue et enregistrée dans docs/captures/ |
 | services_intellij.png | Services démarrés | À réaliser |
