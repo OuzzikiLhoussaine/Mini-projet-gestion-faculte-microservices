@@ -1,0 +1,9 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Generer cles RSA" type="Application" factoryName="Application">
+    <option name="MAIN_CLASS_NAME" value="ma.uae.faculte.auth.util.RsaKeyGenerator" />
+    <module name="auth-service" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$/auth-service" />
+    <option name="VM_PARAMETERS" value="-Xms32m -Xmx192m" />
+    <method v="2"><option name="Make" enabled="true" /></method>
+  </configuration>
+</component>

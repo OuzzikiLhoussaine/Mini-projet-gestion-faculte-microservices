@@ -1,0 +1,9 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Filiere service" type="Application" factoryName="Application">
+    <option name="MAIN_CLASS_NAME" value="ma.uae.faculte.filiere.FiliereApplication" />
+    <module name="filiere-service" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$/filiere-service" />
+    <option name="VM_PARAMETERS" value="-Xms32m -Xmx192m" />
+    <method v="2"><option name="Make" enabled="true" /></method>
+  </configuration>
+</component>
