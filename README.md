@@ -104,57 +104,104 @@ La synchronisation est **éventuellement cohérente** : juste après une créati
 
 ## 4. Structure du projet
 
+Structure basée sur le contenu du dépôt GitHub (`origin/main`) :
+
 ```text
 .
-├── .run/                          # Configurations IntelliJ (Auth, Filiere, Etudiant, RSA keys, tous)
+├── .gitignore
+├── .mvn/
+│   └── wrapper/
+│       └── maven-wrapper.properties
+├── .run/                                  # Configurations IntelliJ
+│   ├── Auth service.run.xml
+│   ├── Etudiant service.run.xml
+│   ├── Filiere service.run.xml
+│   ├── Generer cles RSA.run.xml
+│   └── Tous les services.run.xml
+├── README.md
 ├── auth-service/
-│   ├── keys/                      # Clés RSA locales (non versionnées)
 │   ├── pom.xml
 │   └── src/main/
 │       ├── java/ma/uae/faculte/auth/
 │       │   ├── AuthApplication.java
-│       │   ├── config/            # SecurityConfig, JwtKeyConfig
-│       │   ├── controller/        # OAuth2Controller, JwkController
-│       │   ├── dto/               # LoginRequest, RefreshRequest, TokenResponse
-│       │   ├── service/           # TokenService
-│       │   └── util/              # RsaKeyGenerator
-│       └── resources/application.yml
-├── filiere-service/
-│   ├── pom.xml
-│   └── src/main/
-│       ├── java/ma/uae/faculte/filiere/
-│       │   ├── FiliereApplication.java
-│       │   ├── config/            # SecurityConfig, OpenApiConfig
-│       │   ├── controller/        # FiliereController
-│       │   ├── dto/               # RequestFiliereDto, ResponseFiliereDto
-│       │   ├── entity/            # Filiere
-│       │   ├── event/             # FiliereEvent, FiliereEventPublisher
-│       │   ├── mapper/            # FiliereMapper
-│       │   ├── repository/        # FiliereRepository
-│       │   └── service/           # FiliereService
-│       └── resources/application.yml
+│       │   ├── config/
+│       │   │   ├── JwtKeyConfig.java
+│       │   │   └── SecurityConfig.java
+│       │   ├── controller/
+│       │   │   ├── JwkController.java
+│       │   │   └── OAuth2Controller.java
+│       │   ├── dto/
+│       │   │   ├── LoginRequest.java
+│       │   │   ├── RefreshRequest.java
+│       │   │   └── TokenResponse.java
+│       │   ├── service/
+│       │   │   └── TokenService.java
+│       │   └── util/
+│       │       └── RsaKeyGenerator.java
+│       └── resources/
+│           └── application.yml
+├── docs/
+│   └── captures/                          # Diagramme, captures Postman/IntelliJ/code
 ├── etudiant-service/
 │   ├── pom.xml
 │   └── src/main/
 │       ├── java/ma/uae/faculte/etudiant/
 │       │   ├── EtudiantApplication.java
-│       │   ├── config/            # SecurityConfig, OpenApiConfig
-│       │   ├── controller/        # EtudiantController
-│       │   ├── dto/               # RequestEtudiantDto, ResponseEtudiantDto
-│       │   ├── entity/            # Etudiant, FiliereSnapshot
-│       │   ├── event/             # FiliereEvent, FiliereEventConsumer
-│       │   ├── mapper/            # EtudiantMapper
-│       │   ├── repository/        # EtudiantRepository, FiliereSnapshotRepository
-│       │   └── service/           # EtudiantService
-│       └── resources/application.yml
-├── sql/
-│   ├── 01_initialisation.sql      # Création bases MySQL + utilisateur local
-│   └── 02_verifier_projection.sql # Vérification de la projection filière
-├── docs/captures/                 # Diagramme, captures Postman/IntelliJ
-├── pom.xml                        # POM parent Maven (packaging pom)
+│       │   ├── config/
+│       │   │   ├── OpenApiConfig.java
+│       │   │   └── SecurityConfig.java
+│       │   ├── controller/
+│       │   │   └── EtudiantController.java
+│       │   ├── dto/
+│       │   │   ├── RequestEtudiantDto.java
+│       │   │   └── ResponseEtudiantDto.java
+│       │   ├── entity/
+│       │   │   ├── Etudiant.java
+│       │   │   └── FiliereSnapshot.java
+│       │   ├── event/
+│       │   │   ├── FiliereEvent.java
+│       │   │   └── FiliereEventConsumer.java
+│       │   ├── mapper/
+│       │   │   └── EtudiantMapper.java
+│       │   ├── repository/
+│       │   │   ├── EtudiantRepository.java
+│       │   │   └── FiliereSnapshotRepository.java
+│       │   └── service/
+│       │       └── EtudiantService.java
+│       └── resources/
+│           └── application.yml
+├── filiere-service/
+│   ├── pom.xml
+│   └── src/main/
+│       ├── java/ma/uae/faculte/filiere/
+│       │   ├── FiliereApplication.java
+│       │   ├── config/
+│       │   │   ├── OpenApiConfig.java
+│       │   │   └── SecurityConfig.java
+│       │   ├── controller/
+│       │   │   └── FiliereController.java
+│       │   ├── dto/
+│       │   │   ├── RequestFiliereDto.java
+│       │   │   └── ResponseFiliereDto.java
+│       │   ├── entity/
+│       │   │   └── Filiere.java
+│       │   ├── event/
+│       │   │   ├── FiliereEvent.java
+│       │   │   └── FiliereEventPublisher.java
+│       │   ├── mapper/
+│       │   │   └── FiliereMapper.java
+│       │   ├── repository/
+│       │   │   └── FiliereRepository.java
+│       │   └── service/
+│       │       └── FiliereService.java
+│       └── resources/
+│           └── application.yml
 ├── mvnw
 ├── mvnw.cmd
-└── .gitignore
+├── pom.xml                                # POM parent Maven (packaging pom)
+└── sql/
+    ├── 01_initialisation.sql              # Création bases MySQL + utilisateur local
+    └── 02_verifier_projection.sql         # Vérification de la projection filière
 ```
 
 ### Fichiers à ne pas versionner
