@@ -151,7 +151,6 @@ La synchronisation est **éventuellement cohérente** : juste après une créati
 │   ├── 01_initialisation.sql      # Création bases MySQL + utilisateur local
 │   └── 02_verifier_projection.sql # Vérification de la projection filière
 ├── docs/captures/                 # Diagramme, captures Postman/IntelliJ
-├── Rapport & presentation/        # Rapport et présentation
 ├── pom.xml                        # POM parent Maven (packaging pom)
 ├── mvnw
 ├── mvnw.cmd
@@ -345,12 +344,12 @@ Le `TokenResponse` retourné par Auth a la forme :
 
 | Endpoint | USER | ADMIN |
 |---|:---:|:---:|
-| `GET /api/filieres/{id}` | ✅ | ✅ |
-| `GET /api/filieres` | ❌ 403 | ✅ |
-| `POST/PUT/DELETE /api/filieres...` | ❌ 403 | ✅ |
-| `GET /api/etudiants/{id}` | ✅ | ✅ |
-| `GET /api/etudiants` | ❌ 403 | ✅ |
-| `POST/PUT/DELETE /api/etudiants...` | ❌ 403 | ✅ |
+| `GET /api/filieres/{id}` | Oui | Oui |
+| `GET /api/filieres` | Non (403) | Oui |
+| `POST/PUT/DELETE /api/filieres...` | Non (403) | Oui |
+| `GET /api/etudiants/{id}` | Oui | Oui |
+| `GET /api/etudiants` | Non (403) | Oui |
+| `POST/PUT/DELETE /api/etudiants...` | Non (403) | Oui |
 | `/swagger-ui/**`, `/v3/api-docs/**` | Public | Public |
 | `/error` | Public (évite de masquer 401/403) | Public |
 
