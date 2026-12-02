@@ -35,7 +35,7 @@
 
 ## 1. Contexte et objectifs
 
-Ce mini-projet individuel reprend le TP3 « Atelier Microservices, Kafka et sécurité OAuth2 / JWT — Gestion de Faculté : Étudiant & Filière ». Il met en œuvre une application pédagogique composée de trois services Spring Boot autonomes :
+Ce mini-projet individuel reprend « Atelier Microservices, Kafka et sécurité OAuth2 / JWT — Gestion de Faculté : Étudiant & Filière ». Il met en œuvre une application pédagogique composée de trois services Spring Boot autonomes :
 
 - **`auth-service`** : authentifie les utilisateurs et délivre des jetons JWT signés en RSA.
 - **`filiere-service`** : gère le référentiel des filières et publie les changements métier vers Kafka.
