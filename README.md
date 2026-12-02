@@ -1,4 +1,5 @@
 # Mini-projet — Gestion de faculté
+
 ### Microservices, Kafka et sécurité OAuth2 / JWT
 
 **Module :** Architecture orientée services et APIs  
@@ -14,121 +15,421 @@
 
 1. [Contexte et objectifs](#1-contexte-et-objectifs)
 2. [Architecture générale](#2-architecture-générale)
-3. [Technologies et organisation](#3-technologies-et-organisation)
-4. [Fonctionnement des services](#4-fonctionnement-des-services)
-5. [Sécurité et autorisations](#5-sécurité-et-autorisations)
-6. [Installation et démarrage](#6-installation-et-démarrage)
-7. [API et exemples de requêtes](#7-api-et-exemples-de-requêtes)
-8. [Tests et résultats](#8-tests-et-résultats)
-9. [Captures des tests Postman](#9-captures-des-tests-postman)
-10. [Captures IntelliJ et environnement](#10-captures-intellij-et-environnement)
-11. [Difficultés, limites et améliorations](#11-difficultés-limites-et-améliorations)
-12. [Conclusion](#12-conclusion)
+3. [Stack technique](#3-stack-technique)
+4. [Structure du projet](#4-structure-du-projet)
+5. [Services et responsabilités](#5-services-et-responsabilités)
+6. [Modèle de données](#6-modèle-de-données)
+7. [Sécurité et autorisations](#7-sécurité-et-autorisations)
+8. [Communication asynchrone avec Kafka](#8-communication-asynchrone-avec-kafka)
+9. [Installation et démarrage](#9-installation-et-démarrage)
+10. [Configuration](#10-configuration)
+11. [Référence API](#11-référence-api)
+12. [Tests et résultats](#12-tests-et-résultats)
+13. [Captures des tests Postman](#13-captures-des-tests-postman)
+14. [Captures IntelliJ et environnement](#14-captures-intellij-et-environnement)
+15. [Dépannage](#15-dépannage)
+16. [Limites et améliorations](#16-limites-et-améliorations)
+17. [Conclusion](#17-conclusion)
+
+---
 
 ## 1. Contexte et objectifs
 
-Ce mini-projet individuel reprend le TP3 « Atelier Microservices, Kafka et sécurité OAuth2 / JWT — Gestion de Faculté : Étudiant & Filière ». Il met en place une application pédagogique composée de trois services autonomes. Le service Filière gère les formations ; le service Étudiant gère les inscriptions ; le service Auth délivre les jetons utilisés pour protéger les API.
+Ce mini-projet individuel reprend le TP3 « Atelier Microservices, Kafka et sécurité OAuth2 / JWT — Gestion de Faculté : Étudiant & Filière ». Il met en œuvre une application pédagogique composée de trois services Spring Boot autonomes :
 
-Les objectifs sont de :
+- **`auth-service`** : authentifie les utilisateurs et délivre des jetons JWT signés en RSA.
+- **`filiere-service`** : gère le référentiel des filières et publie les changements métier vers Kafka.
+- **`etudiant-service`** : gère les étudiants, consomme les événements Kafka et maintient une projection locale des filières pour enrichir les réponses.
 
-- séparer les responsabilités et les données des services métier ;
-- protéger les API avec des jetons JWT signés en RSA et appliquer des règles selon les rôles ;
-- propager les changements de filières de manière asynchrone avec Kafka ;
-- construire une réponse Étudiant enrichie à partir d'une projection locale, sans appel REST entre les deux services métier ;
-- valider le fonctionnement et les erreurs à l'aide de tests Postman.
+### Objectifs pédagogiques
 
-> **Périmètre pédagogique :** le service Auth est une implémentation simplifiée du TP utilisant des JWT et des mécanismes Spring Security OAuth2 Resource Server ; ce n'est pas un serveur OAuth2 complet destiné à la production.
+- Séparer les responsabilités métier et les données par service (base de données par service).
+- Protéger les API avec des JWT RS256, en appliquant des règles d'autorisation basées sur les rôles.
+- Propager les changements de filières de manière asynchrone avec Kafka, après commit de la transaction SQL.
+- Construire une réponse Étudiant enrichie à partir d'une projection locale, **sans appel REST synchrone** entre services métier.
+- Valider le comportement nominal et les cas d'erreur avec Postman.
+
+> **Périmètre pédagogique.** Le service Auth est une implémentation simplifiée du TP basée sur Spring Security / OAuth2 Resource Server. Ce n'est pas un serveur OAuth2/OIDC complet destiné à la production.
+
+---
 
 ## 2. Architecture générale
 
 ![Schéma des services, de Kafka et des bases de données](docs/captures/architecture_microservices.png)
 
-| Composant | Port | Responsabilité |
+### Composants
+
+| Composant | Port | Rôle principal |
 |---|---:|---|
-| `auth-service` | 9000 | Authentification, création et renouvellement des jetons, publication de la clé publique via JWKS |
-| `filiere-service` | 8081 | Gestion des filières et publication des événements Kafka |
-| `etudiant-service` | 8082 | Gestion des étudiants et maintien d'une projection locale des filières |
-| Kafka / KRaft | 9092 / 9093 | Transport des événements / contrôleur local |
-| MySQL | 3306 | Stockage séparé dans `filiere_db` et `etudiant_db` |
+| `auth-service` | `9000` | Login, refresh token, exposition JWKS, émission de JWT RS256 |
+| `filiere-service` | `8081` | CRUD Filière, publication d'événements Kafka après commit |
+| `etudiant-service` | `8082` | CRUD Étudiant, consommation Kafka, projection locale `filieres_snapshot` |
+| Apache Kafka (KRaft) | `9092` broker / `9093` controller | Transport asynchrone des événements filière |
+| MySQL 8 | `3306` | Persistance séparée : `filiere_db` et `etudiant_db` |
 
-**Flux métier.** Après validation d'une transaction SQL dans Filière, un événement `CREATED`, `UPDATED` ou `DELETED` est publié dans le topic `faculte.filieres.v1` avec l'identifiant de la filière comme clé. Étudiant consomme cet événement et met à jour `filieres_snapshot`. Lors d'une lecture, il utilise cette projection pour enrichir la réponse.
+### Flux principaux
 
-La synchronisation est **asynchrone** : la projection peut être temporairement en retard. Aucune requête HTTP directe entre les services métier n'est nécessaire pour l'enrichissement.
+1. **Authentification** : le client appelle `POST /api/auth/login` sur Auth. Auth vérifie les identifiants en mémoire et retourne un `accessToken` + `refreshToken`.
+2. **Accès aux API métier** : le client envoie `Authorization: Bearer <accessToken>` aux services métier. Chaque service valide le JWT via la clé publique JWKS d'Auth (`/.well-known/jwks.json`).
+3. **Propagation Filière → Étudiant** : après commit SQL dans Filière, `FiliereEventPublisher` publie un événement `CREATED`, `UPDATED` ou `DELETED` sur `faculte.filieres.v1`, avec l'ID filière comme clé Kafka.
+4. **Projection locale** : `FiliereEventConsumer` dans Étudiant met à jour `filieres_snapshot`.
+5. **Lecture enrichie** : lors d'un `GET /api/etudiants/{id}`, Étudiant joint les données de l'étudiant avec la projection locale de sa filière, sans appel HTTP vers Filière.
 
-## 3. Technologies et organisation
+La synchronisation est **éventuellement cohérente** : juste après une création/modification de filière, la projection peut être temporairement en retard.
 
-| Technologie | Utilisation |
-|---|---|
-| Java 21 et Maven Wrapper | Langage et compilation multimodule |
-| Spring Boot 3.5.16 | Développement des trois services |
-| Spring Security et OAuth2 Resource Server | Validation des JWT et contrôle d'accès |
-| Spring Data JPA / Hibernate | Persistance dans MySQL |
-| Apache Kafka 3.9.1, Scala 2.13, KRaft | Communication par événements |
-| MySQL 8 | Bases de données métier |
-| springdoc-openapi 2.8.17 | Documentation Swagger des API métier |
-| IntelliJ IDEA et Postman | Développement et tests manuels |
+---
 
-> L'énoncé mentionne Spring Boot 4.2.0 dans ses prérequis, mais ses POM utilisent 3.5.16. Ce projet suit la version des POM.
+## 3. Stack technique
+
+| Technologie | Version / détail | Utilisation |
+|---|---|---|
+| Java | 21 | Langage |
+| Maven Wrapper | `mvnw` / `mvnw.cmd` | Build reproductible |
+| Spring Boot | 3.5.16 | Framework applicatif |
+| Spring Web | starter-web | API REST |
+| Spring Security | starter-security | Authentification/autorisation |
+| OAuth2 Resource Server | starter-oauth2-resource-server | Validation JWT côté services |
+| Nimbus JOSE + JWT | via Spring Security OAuth2 | Signature RS256, JWKS, JWT |
+| Spring Data JPA / Hibernate | starter-data-jpa | Persistance ORM |
+| MySQL Connector/J | runtime | Driver MySQL |
+| Apache Kafka | 3.9.1, Scala 2.13, mode KRaft | Messaging événementiel |
+| Spring for Apache Kafka | spring-kafka | Producteur/consommateur Kafka |
+| springdoc-openapi | 2.8.17 | Swagger UI / OpenAPI |
+| Lombok | provided | Réduction du boilerplate |
+| IntelliJ IDEA / Postman | local | Développement et tests manuels |
+
+> L'énoncé mentionne Spring Boot 4.2.0 dans ses prérequis, mais les POM du TP utilisent Spring Boot 3.5.16. Ce projet suit la version des POM.
+
+---
+
+## 4. Structure du projet
 
 ```text
 .
-├── auth-service/              # Authentification et clés locales
-├── filiere-service/           # API Filière et producteur Kafka
-├── etudiant-service/          # API Étudiant et consommateur Kafka
-├── sql/                       # Initialisation et vérification de la projection
-├── .run/                      # Configurations de lancement IntelliJ
-├── docs/captures/             # Diagramme et captures des tests et du code
-├── pom.xml                    # Projet Maven parent
-├── mvnw                       # Maven Wrapper (Linux)
-└── mvnw.cmd                   # Maven Wrapper (Windows)
+├── .run/                          # Configurations IntelliJ (Auth, Filiere, Etudiant, RSA keys, tous)
+├── auth-service/
+│   ├── keys/                      # Clés RSA locales (non versionnées)
+│   ├── pom.xml
+│   └── src/main/
+│       ├── java/ma/uae/faculte/auth/
+│       │   ├── AuthApplication.java
+│       │   ├── config/            # SecurityConfig, JwtKeyConfig
+│       │   ├── controller/        # OAuth2Controller, JwkController
+│       │   ├── dto/               # LoginRequest, RefreshRequest, TokenResponse
+│       │   ├── service/           # TokenService
+│       │   └── util/              # RsaKeyGenerator
+│       └── resources/application.yml
+├── filiere-service/
+│   ├── pom.xml
+│   └── src/main/
+│       ├── java/ma/uae/faculte/filiere/
+│       │   ├── FiliereApplication.java
+│       │   ├── config/            # SecurityConfig, OpenApiConfig
+│       │   ├── controller/        # FiliereController
+│       │   ├── dto/               # RequestFiliereDto, ResponseFiliereDto
+│       │   ├── entity/            # Filiere
+│       │   ├── event/             # FiliereEvent, FiliereEventPublisher
+│       │   ├── mapper/            # FiliereMapper
+│       │   ├── repository/        # FiliereRepository
+│       │   └── service/           # FiliereService
+│       └── resources/application.yml
+├── etudiant-service/
+│   ├── pom.xml
+│   └── src/main/
+│       ├── java/ma/uae/faculte/etudiant/
+│       │   ├── EtudiantApplication.java
+│       │   ├── config/            # SecurityConfig, OpenApiConfig
+│       │   ├── controller/        # EtudiantController
+│       │   ├── dto/               # RequestEtudiantDto, ResponseEtudiantDto
+│       │   ├── entity/            # Etudiant, FiliereSnapshot
+│       │   ├── event/             # FiliereEvent, FiliereEventConsumer
+│       │   ├── mapper/            # EtudiantMapper
+│       │   ├── repository/        # EtudiantRepository, FiliereSnapshotRepository
+│       │   └── service/           # EtudiantService
+│       └── resources/application.yml
+├── sql/
+│   ├── 01_initialisation.sql      # Création bases MySQL + utilisateur local
+│   └── 02_verifier_projection.sql # Vérification de la projection filière
+├── docs/captures/                 # Diagramme, captures Postman/IntelliJ
+├── Rapport & presentation/        # Rapport et présentation
+├── pom.xml                        # POM parent Maven (packaging pom)
+├── mvnw
+├── mvnw.cmd
+└── .gitignore
 ```
 
-Les clés RSA générées localement et les répertoires de compilation ne doivent pas être versionnés. Le dossier `auth-service/keys/` n'est pas fourni dans le dépôt.
+### Fichiers à ne pas versionner
 
-## 4. Fonctionnement des services
+Le `.gitignore` ignore notamment :
 
-### 4.1 Authentification — `auth-service`
+```text
+target/
+.idea/
+*.iml
+**/keys/
+*.log
+```
 
-Après vérification des identifiants, le service retourne un access token et un refresh token. Le JWT est signé avec une clé privée RSA et la clé publique est exposée par le point JWKS. Les services métier récupèrent la clé publique pour vérifier la signature sans disposer de la clé privée.
+Les clés RSA (`auth-service/keys/private.pem`, `public.pem`) sont générées localement et ne doivent jamais être commitées.
 
-### 4.2 Filières — `filiere-service`
+---
 
-Le service expose les opérations CRUD et stocke les filières dans `filiere_db`. Après le commit, `FiliereEventPublisher` publie l'événement approprié. Un code de filière déjà utilisé provoque un conflit HTTP `409`.
+## 5. Services et responsabilités
 
-### 4.3 Étudiants — `etudiant-service`
+### 5.1 `auth-service` (port 9000)
 
-Le service stocke les étudiants dans `etudiant_db`. Le groupe de consommation `etudiant-filiere-projection` maintient la table `filieres_snapshot` : les événements `CREATED` et `UPDATED` créent ou actualisent la projection ; `DELETED` marque la filière inactive afin de conserver l'historique. Un CNE déjà utilisé, une filière absente de la projection ou inactive entraîne `409` lors de l'inscription.
+Responsabilité : authentification et émission de jetons.
 
-## 5. Sécurité et autorisations
+- Utilisateurs de démonstration en mémoire (`InMemoryUserDetailsManager`) avec mots de passe BCrypt.
+- Authentification via `AuthenticationManager` / `DaoAuthenticationProvider`.
+- Génération de JWT signés RS256 avec `kid=faculte-key-1`.
+- Publication de la clé publique au format JWKS sur `/.well-known/jwks.json`.
+- Endpoint de refresh : accepte uniquement un JWT dont le claim `type` vaut `refresh`.
 
-| Élément | Valeur / comportement |
+Classes clés :
+
+| Classe | Rôle |
 |---|---|
-| Signature | RSA, algorithme `RS256`, `kid=faculte-key-1` |
-| Émetteur (`iss`) | `http://localhost:9000` |
-| Audience (`aud`) | `faculte-api` |
-| Access token | Type `access`, durée de 15 minutes, destiné aux API métier |
-| Refresh token | Type `refresh`, durée de 7 jours, destiné au renouvellement auprès d'Auth |
-| Rôles | Claim `roles`, converti en autorités avec le préfixe `ROLE_` |
-| Vérifications | Signature, émetteur, expiration, audience et type du jeton |
+| `OAuth2Controller` | `POST /api/auth/login`, `POST /api/auth/refresh` |
+| `TokenService` | Création/validation logique des access et refresh tokens |
+| `JwkController` | Exposition JWKS publique |
+| `JwtKeyConfig` | Chargement PEM, `JwtEncoder`, `JwtDecoder` |
+| `SecurityConfig` | Utilisateurs in-memory, routes publiques/authentifiées |
+| `RsaKeyGenerator` | Génération locale de la paire RSA 2048 bits |
 
-| Compte de démonstration | Mot de passe | Rôles |
+### 5.2 `filiere-service` (port 8081)
+
+Responsabilité : référentiel des filières.
+
+- CRUD REST sur `/api/filieres`.
+- Persistance JPA dans `filiere_db.filieres`.
+- Validation métier : code filière unique (`409 Conflict` si doublon).
+- Publication Kafka après commit transactionnel (`@TransactionalEventListener(AFTER_COMMIT)`), ce qui évite de publier un événement si la transaction SQL échoue.
+
+Classes clés :
+
+| Classe | Rôle |
+|---|---|
+| `FiliereController` | Endpoints REST |
+| `FiliereService` | Logique métier, vérification unicité, publication d'événement |
+| `FiliereEventPublisher` | Envoi Kafka après commit |
+| `SecurityConfig` | Validation JWT + règles d'accès par rôle |
+
+### 5.3 `etudiant-service` (port 8082)
+
+Responsabilité : gestion des étudiants et projection filière.
+
+- CRUD REST sur `/api/etudiants`.
+- Persistance JPA dans `etudiant_db.etudiants`.
+- Projection locale `etudiant_db.filieres_snapshot` alimentée par Kafka.
+- Validation métier à l'inscription/modification :
+  - `409` si CNE déjà utilisé.
+  - `409` si filière absente de la projection (`Filiere non synchronisee : verifier Kafka`).
+  - `409` si filière inactive (`Filiere inactive : inscription interdite`).
+- Réponse enrichie : l'étudiant retourné contient l'objet `filiere` issu de la projection.
+
+Classes clés :
+
+| Classe | Rôle |
+|---|---|
+| `EtudiantController` | Endpoints REST |
+| `EtudiantService` | Règles métier et enrichissement |
+| `FiliereEventConsumer` | Consommation Kafka, mise à jour snapshot |
+| `EtudiantMapper` | Mapping entité ↔ DTO enrichi |
+| `SecurityConfig` | Validation JWT + règles d'accès par rôle |
+
+---
+
+## 6. Modèle de données
+
+### 6.1 Base `filiere_db`
+
+#### Table `filieres`
+
+| Colonne | Type logique | Contraintes / notes |
 |---|---|---|
-| `admin` | `admin123` | ADMIN et USER |
-| `user` | `user123` | USER |
+| `id` | BIGINT | PK, auto-incrément |
+| `code` | VARCHAR | `NOT NULL`, `UNIQUE` |
+| `libelle` | VARCHAR | `NOT NULL` |
 
-Un utilisateur authentifié peut consulter une ressource par identifiant. Les listes et les opérations de création, modification et suppression sont réservées à ADMIN. Un jeton absent, invalide, expiré ou d'un type non autorisé entraîne `401` ; un utilisateur authentifié sans le rôle nécessaire reçoit `403`.
+### 6.2 Base `etudiant_db`
 
-> Les comptes, mots de passe et connexions locales en clair sont réservés au TP. Ne jamais publier de jetons actifs ni de clé privée. Une nouvelle connexion ne révoque pas automatiquement les anciens jetons.
+#### Table `etudiants`
 
-## 6. Installation et démarrage
+| Colonne | Type logique | Contraintes / notes |
+|---|---|---|
+| `id` | BIGINT | PK, auto-incrément |
+| `nom` | VARCHAR | `NOT NULL` |
+| `prenom` | VARCHAR | `NOT NULL` |
+| `cne` | VARCHAR | `NOT NULL`, `UNIQUE` |
+| `filiereId` | BIGINT | `NOT NULL`, référence logique vers la filière (pas de FK inter-base) |
 
-### 6.1 Prérequis
+#### Table `filieres_snapshot`
 
-Java 21, MySQL 8, Kafka 3.9.1 (archive `kafka_2.13-3.9.1.tgz`), IntelliJ IDEA et Postman. Les ports `3306`, `9000`, `8081`, `8082`, `9092` et `9093` doivent être disponibles. Le Maven Wrapper télécharge Maven si nécessaire.
+| Colonne | Type logique | Contraintes / notes |
+|---|---|---|
+| `id` | BIGINT | PK, identifiant de la filière source |
+| `code` | VARCHAR | Code filière projeté |
+| `libelle` | VARCHAR | Libellé projeté |
+| `active` | BOOLEAN | `true` pour CREATED/UPDATED, `false` après DELETED |
 
-### 6.2 Ubuntu
+> La suppression d'une filière ne supprime pas les étudiants existants. La projection est marquée inactive pour conserver l'historique et bloquer les nouvelles inscriptions.
 
-**1. Java et MySQL**
+### 6.3 Script SQL d'initialisation
+
+`sql/01_initialisation.sql` crée les bases et l'utilisateur local :
+
+```sql
+CREATE DATABASE IF NOT EXISTS filiere_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE DATABASE IF NOT EXISTS etudiant_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS 'faculte'@'localhost' IDENTIFIED BY 'faculte123';
+GRANT ALL PRIVILEGES ON filiere_db.* TO 'faculte'@'localhost';
+GRANT ALL PRIVILEGES ON etudiant_db.* TO 'faculte'@'localhost';
+FLUSH PRIVILEGES;
+```
+
+Vérification projection :
+
+```sql
+USE etudiant_db;
+SELECT id, code, libelle, active FROM filieres_snapshot ORDER BY id;
+```
+
+---
+
+## 7. Sécurité et autorisations
+
+### 7.1 Modèle JWT
+
+| Élément | Valeur |
+|---|---|
+| Algorithme | `RS256` |
+| Key ID | `faculte-key-1` |
+| Issuer (`iss`) | `http://localhost:9000` |
+| Audience (`aud`) | `faculte-api` |
+| Claim rôles | `roles` (ex: `["ADMIN","USER"]`) |
+| Claim type | `access` ou `refresh` |
+| Access token | durée 15 min (`expiresIn=900`) |
+| Refresh token | durée 7 jours |
+
+Le `TokenResponse` retourné par Auth a la forme :
+
+```json
+{
+  "tokenType": "Bearer",
+  "accessToken": "<jwt-access>",
+  "refreshToken": "<jwt-refresh>",
+  "expiresIn": 900
+}
+```
+
+### 7.2 Comptes de démonstration
+
+| Utilisateur | Mot de passe | Rôles |
+|---|---|---|
+| `admin` | `admin123` | `ADMIN`, `USER` |
+| `user` | `user123` | `USER` |
+
+### 7.3 Règles d'accès
+
+#### Auth service
+
+| Endpoint | Accès |
+|---|---|
+| `POST /api/auth/login` | Public |
+| `POST /api/auth/refresh` | Public (mais requiert un refresh token valide) |
+| `GET /.well-known/jwks.json` | Public |
+| Toute autre route | Authentifiée |
+
+#### Filière / Étudiant services
+
+| Endpoint | USER | ADMIN |
+|---|:---:|:---:|
+| `GET /api/filieres/{id}` | ✅ | ✅ |
+| `GET /api/filieres` | ❌ 403 | ✅ |
+| `POST/PUT/DELETE /api/filieres...` | ❌ 403 | ✅ |
+| `GET /api/etudiants/{id}` | ✅ | ✅ |
+| `GET /api/etudiants` | ❌ 403 | ✅ |
+| `POST/PUT/DELETE /api/etudiants...` | ❌ 403 | ✅ |
+| `/swagger-ui/**`, `/v3/api-docs/**` | Public | Public |
+| `/error` | Public (évite de masquer 401/403) | Public |
+
+### 7.4 Contrôles côté resource server
+
+Les services métier valident :
+
+- la signature RSA via JWKS ;
+- l'issuer `http://localhost:9000` ;
+- l'audience contenant `faculte-api` ;
+- le claim `type == access` ;
+- l'expiration du jeton.
+
+Un refresh token présenté à une API métier est refusé (`401`) car `type != access`.
+
+---
+
+## 8. Communication asynchrone avec Kafka
+
+### 8.1 Topic
+
+| Paramètre | Valeur |
+|---|---|
+| Topic | `faculte.filieres.v1` |
+| Clé | `event.id().toString()` (ID filière) |
+| Valeur | JSON sérialisé |
+| Producer | `filiere-service` |
+| Consumer group | `etudiant-filiere-projection` |
+| Offset reset | `earliest` |
+
+### 8.2 Schéma d'événement
+
+`FiliereEvent` :
+
+```json
+{
+  "type": "CREATED | UPDATED | DELETED",
+  "id": 1,
+  "code": "DCC",
+  "libelle": "DevOps et Cloud Computing",
+  "occurredAt": "2026-01-01T10:00:00Z"
+}
+```
+
+### 8.3 Règles de consommation
+
+| Type | Action dans `filieres_snapshot` |
+|---|---|
+| `CREATED` | Crée ou met à jour la projection, `active=true` |
+| `UPDATED` | Met à jour `code/libelle`, `active=true` |
+| `DELETED` | Marque `active=false` (conserve l'historique) |
+| Autre | Exception `Evenement inconnu` |
+
+### 8.4 Garantie importante
+
+La publication Kafka est déclenchée avec :
+
+```java
+@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+```
+
+Cela garantit qu'aucun événement n'est publié si la transaction SQL de la filière échoue.
+
+---
+
+## 9. Installation et démarrage
+
+### 9.1 Prérequis
+
+- Java 21
+- MySQL 8
+- Apache Kafka 3.9.1 (`kafka_2.13-3.9.1.tgz`)
+- IntelliJ IDEA (recommandé) ou ligne de commande
+- Postman (tests manuels)
+- Ports libres : `3306`, `9000`, `8081`, `8082`, `9092`, `9093`
+
+### 9.2 Installation MySQL
+
+#### Ubuntu
 
 ```bash
 sudo apt update
@@ -138,13 +439,31 @@ sudo systemctl enable --now mysql
 sudo mysql < sql/01_initialisation.sql
 ```
 
-Exécuter les commandes du projet depuis sa racine. Le script crée les bases et le compte local `faculte` / `faculte123`. Une politique MySQL stricte peut refuser ce mot de passe pédagogique : adapter la configuration ou les identifiants pour l'environnement concerné, puis rétablir toute politique temporairement modifiée.
+#### Windows
 
-**2. Kafka en mode KRaft**
+Installer MySQL 8, puis exécuter `sql/01_initialisation.sql` avec un compte administrateur MySQL (MySQL Workbench, client CLI, etc.).
 
-Télécharger l'archive officielle depuis [Apache Kafka 3.9.1](https://archive.apache.org/dist/kafka/3.9.1/) et l'extraire dans `~/kafka`. Dans `~/kafka/config/kraft/server.properties`, reprendre la configuration KRaft de l'énoncé, notamment `node.id=1`, le broker `localhost:9092` et le contrôleur `localhost:9093`. Choisir un `log.dirs` persistant hors de `/tmp`, par exemple `/home/<utilisateur>/kafka-data/kraft-logs`.
+> Les identifiants locaux `faculte/faculte123` sont destinés au TP. Une politique de mot de passe MySQL stricte peut les refuser : adapter les identifiants si nécessaire, puis mettre à jour les `application.yml`.
 
-**Uniquement lors de la première installation, sur un stockage neuf :**
+### 9.3 Installation et démarrage Kafka (KRaft)
+
+#### Ubuntu
+
+Télécharger Kafka depuis [archive.apache.org](https://archive.apache.org/dist/kafka/3.9.1/) et extraire dans `~/kafka`.
+
+Configurer `~/kafka/config/kraft/server.properties` selon l'énoncé, notamment :
+
+```properties
+node.id=1
+process.roles=broker,controller
+listeners=PLAINTEXT://:9092,CONTROLLER://:9093
+advertised.listeners=PLAINTEXT://localhost:9092
+controller.listener.names=CONTROLLER
+controller.quorum.voters=1@localhost:9093
+log.dirs=/home/<utilisateur>/kafka-data/kraft-logs
+```
+
+Formatage **uniquement à la première installation, sur un stockage neuf** :
 
 ```bash
 cd ~/kafka
@@ -153,103 +472,395 @@ echo "$UUID_KAFKA"
 bin/kafka-storage.sh format -t "$UUID_KAFKA" -c config/kraft/server.properties
 ```
 
-> Ne pas reformater un stockage Kafka existant et ne pas changer son UUID lors des redémarrages.
-
-Démarrer Kafka dans un terminal, et le laisser ouvert :
+Démarrer Kafka (terminal dédié) :
 
 ```bash
 cd ~/kafka
 bin/kafka-server-start.sh config/kraft/server.properties
 ```
 
-Dans un autre terminal, créer puis vérifier le topic :
+Créer/vérifier le topic :
 
 ```bash
 cd ~/kafka
 bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --if-not-exists \
   --topic faculte.filieres.v1 --partitions 1 --replication-factor 1
+
 bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe \
   --topic faculte.filieres.v1
 ```
 
-**3. Compiler et générer les clés**
+#### Windows
 
-Depuis la racine du projet :
+Extraire Kafka dans `C:\kafka`, configurer `config\kraft\server.properties` avec un `log.dirs` persistant (ex. `C:/kafka-data/kraft-logs`), puis utiliser les scripts `bin\windows\` :
+
+```bat
+cd C:\kafka
+bin\windows\kafka-storage.bat random-uuid
+bin\windows\kafka-storage.bat format -t <UUID> -c config\kraft\server.properties
+bin\windows\kafka-server-start.bat config\kraft\server.properties
+```
+
+Dans un autre terminal :
+
+```bat
+cd C:\kafka
+bin\windows\kafka-topics.bat --bootstrap-server localhost:9092 --create --if-not-exists --topic faculte.filieres.v1 --partitions 1 --replication-factor 1
+bin\windows\kafka-topics.bat --bootstrap-server localhost:9092 --describe --topic faculte.filieres.v1
+```
+
+> Ne pas reformater un stockage Kafka existant. Ne pas changer l'UUID d'un cluster déjà formaté.
+
+### 9.4 Générer les clés RSA (Auth)
+
+Les services métier valident les JWT avec la clé publique exposée par Auth. La paire RSA doit exister avant le démarrage d'`auth-service`.
+
+#### Option A — IntelliJ (recommandée)
+
+1. Ouvrir le `pom.xml` racine comme projet Maven.
+2. Sélectionner le JDK 21.
+3. Exécuter la configuration `.run/Generer cles RSA.run.xml`.
+4. Vérifier que le répertoire de travail est `auth-service` : le générateur écrit dans `keys/`.
+
+#### Option B — Ligne de commande
+
+Depuis `auth-service/` (répertoire de travail important) :
 
 ```bash
-chmod +x mvnw
+cd auth-service
+../mvnw -q -DskipTests compile exec:java -Dexec.mainClass=ma.uae.faculte.auth.util.RsaKeyGenerator
+```
+
+Fichiers générés :
+
+```text
+auth-service/keys/private.pem
+auth-service/keys/public.pem
+```
+
+> Le générateur écrase les fichiers existants. Une nouvelle paire invalide les jetons signés avec l'ancienne clé privée. Ne jamais partager `private.pem`.
+
+### 9.5 Compiler le projet
+
+Depuis la racine :
+
+```bash
+chmod +x mvnw        # Linux/macOS
 ./mvnw clean package
 ```
 
-Dans IntelliJ, ouvrir le `pom.xml` racine comme projet Maven et sélectionner le JDK 21. Exécuter la configuration **Generer cles RSA** uniquement si la paire n'existe pas encore, avec `auth-service` comme répertoire de travail. Le générateur écrit dans `auth-service/keys/` et **écrase les fichiers existants** ; une nouvelle paire invalide les jetons signés avec l'ancienne clé. Ne pas partager `private.pem`.
-
-### 6.3 Windows
-
-Installer Java 21, MySQL 8, IntelliJ IDEA et Postman. Exécuter `sql/01_initialisation.sql` avec un compte administrateur MySQL. Extraire Kafka 3.9.1 dans `C:\kafka`, puis configurer `config\kraft\server.properties` suivant l'énoncé, avec par exemple `log.dirs=C:/kafka-data/kraft-logs`. Depuis `C:\kafka`, utiliser les scripts du dossier `bin\windows\` : `kafka-storage.bat` pour le formatage **initial uniquement**, `kafka-server-start.bat` pour démarrer le broker et `kafka-topics.bat` pour créer le même topic. Compiler depuis la racine :
+Windows :
 
 ```bat
 mvnw.cmd clean package
 ```
 
-Générer les clés une seule fois avec IntelliJ, puis suivre le même ordre de démarrage. Les commandes détaillées figurent dans la partie A de l'énoncé.
+### 9.6 Démarrer les services
 
-### 6.4 Ordre de lancement
+Ordre recommandé :
 
-1. Démarrer MySQL et **Kafka**, puis vérifier le topic.
-2. Démarrer **Auth service** sur `9000`, après génération initiale des clés.
-3. Démarrer **Filiere service** sur `8081`.
-4. Démarrer **Etudiant service** sur `8082` et attendre la synchronisation.
-5. Utiliser Postman et consulter, si nécessaire, `sql/02_verifier_projection.sql`.
+1. **MySQL** + **Kafka** (topic créé)
+2. **auth-service** (`9000`)
+3. **filiere-service** (`8081`)
+4. **etudiant-service** (`8082`)
 
-Les configurations de lancement IntelliJ sont fournies dans `.run/`. Pour Auth, vérifier que le répertoire de travail est `auth-service` afin que `keys/private.pem` et `keys/public.pem` soient trouvés.
+#### Avec IntelliJ
 
-## 7. API et exemples de requêtes
+Utiliser les configurations dans `.run/` :
 
-| Méthode | Adresse | Accès | Fonction |
-|---|---|---|---|
-| POST | `:9000/api/auth/login` | Public | Obtenir les jetons |
-| POST | `:9000/api/auth/refresh` | Public | Renouveler les jetons avec un refresh valide |
-| GET | `:9000/.well-known/jwks.json` | Public | Consulter la clé publique |
-| GET | `:8081/api/filieres/{id}` | USER ou ADMIN | Lire une filière |
-| GET | `:8081/api/filieres` | ADMIN | Lister les filières |
-| POST / PUT / DELETE | `:8081/api/filieres[/{id}]` | ADMIN | Créer / modifier / supprimer une filière |
-| GET | `:8082/api/etudiants/{id}` | USER ou ADMIN | Lire un étudiant enrichi |
-| GET | `:8082/api/etudiants` | ADMIN | Lister les étudiants |
-| POST / PUT / DELETE | `:8082/api/etudiants[/{id}]` | ADMIN | Créer / modifier / supprimer un étudiant |
+- `Generer cles RSA.run.xml`
+- `Auth service.run.xml`
+- `Filiere service.run.xml`
+- `Etudiant service.run.xml`
+- `Tous les services.run.xml`
 
-Les adresses sont relatives à `http://localhost` ; `[/{id}]` signifie que l'identifiant est utilisé pour PUT et DELETE, pas pour POST. Les API métier attendent `Authorization: Bearer <accessToken>`. Pour un corps JSON, ajouter `Content-Type: application/json`.
+#### Avec Maven
 
-**Connexion :** `POST http://localhost:9000/api/auth/login`
+Dans des terminaux séparés, depuis la racine :
 
-```json
-{"username":"admin","password":"admin123"}
+```bash
+./mvnw -pl auth-service spring-boot:run
+./mvnw -pl filiere-service spring-boot:run
+./mvnw -pl etudiant-service spring-boot:run
 ```
 
-**Création d'une filière :** `POST http://localhost:8081/api/filieres`, avec un access token ADMIN :
+#### Avec les JAR
 
-```json
-{"code":"DCC","libelle":"DevOps et Cloud Computing"}
+```bash
+java -jar auth-service/target/auth-service-1.0.0-SNAPSHOT.jar
+java -jar filiere-service/target/filiere-service-1.0.0-SNAPSHOT.jar
+java -jar etudiant-service/target/etudiant-service-1.0.0-SNAPSHOT.jar
 ```
 
-**Création d'un étudiant :** `POST http://localhost:8082/api/etudiants`, avec un access token ADMIN, après propagation de la filière ; remplacer `filiereId` par l'identifiant retourné :
+### 9.7 Vérifications rapides
 
-```json
-{"nom":"EXEMPLE","prenom":"Ali","cne":"P123456789","filiereId":1}
+```bash
+# Auth JWKS
+curl http://localhost:9000/.well-known/jwks.json
+
+# Swagger
+# http://localhost:8081/swagger-ui/index.html
+# http://localhost:8082/swagger-ui/index.html
 ```
 
-**Renouvellement :** `POST http://localhost:9000/api/auth/refresh`, avec `Content-Type: application/json` :
+---
 
-```json
-{"refreshToken":"<refreshToken>"}
+## 10. Configuration
+
+### 10.1 Configuration par service
+
+#### `auth-service/src/main/resources/application.yml`
+
+```yaml
+server:
+  port: 9000
+spring:
+  application:
+    name: auth-service
 ```
 
-Les valeurs entre chevrons sont des indications à remplacer localement, jamais des jetons à publier. Les exemples sont indépendants des données réelles et peuvent nécessiter des valeurs uniques.
+> Les clés RSA sont lues depuis `keys/private.pem` et `keys/public.pem` relativement au répertoire de travail du service.
 
-Documentation interactive : [Swagger Filière](http://localhost:8081/swagger-ui/index.html) · [Swagger Étudiant](http://localhost:8082/swagger-ui/index.html).
+#### `filiere-service/src/main/resources/application.yml`
 
-## 8. Tests et résultats
+```yaml
+server:
+  port: 8081
+spring:
+  application:
+    name: filiere-service
+  datasource:
+    url: jdbc:mysql://localhost:3306/filiere_db?useSSL=false&allowPublicKeyRetrieval=true
+    username: faculte
+    password: faculte123
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+  kafka:
+    bootstrap-servers: localhost:9092
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+security:
+  issuer: http://localhost:9000
+  jwks-uri: http://localhost:9000/.well-known/jwks.json
+```
 
-Les tests ci-dessous ont été réalisés localement avec Postman. Les codes observés correspondent aux résultats attendus du TP ; les captures figurent dans la section suivante. Des tests HTTP distincts ont également été réalisés en sandbox.
+#### `etudiant-service/src/main/resources/application.yml`
+
+```yaml
+server:
+  port: 8082
+spring:
+  application:
+    name: etudiant-service
+  datasource:
+    url: jdbc:mysql://localhost:3306/etudiant_db?useSSL=false&allowPublicKeyRetrieval=true
+    username: faculte
+    password: faculte123
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+  kafka:
+    bootstrap-servers: localhost:9092
+    consumer:
+      group-id: etudiant-filiere-projection
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+security:
+  issuer: http://localhost:9000
+  jwks-uri: http://localhost:9000/.well-known/jwks.json
+```
+
+### 10.2 Variables / points à adapter
+
+| Élément | Défaut | Quand le modifier |
+|---|---|---|
+| Port Auth | `9000` | Conflit de port ; mettre aussi à jour issuer/JWKS |
+| Port Filière | `8081` | Conflit de port |
+| Port Étudiant | `8082` | Conflit de port |
+| MySQL user/password | `faculte/faculte123` | Politique sécurité locale ou autre utilisateur |
+| Kafka bootstrap | `localhost:9092` | Kafka distant / autre port |
+| `ddl-auto` | `update` | TP/local ; en prod préférer migrations contrôlées |
+
+---
+
+## 11. Référence API
+
+### 11.1 Auth Service — `http://localhost:9000`
+
+#### `POST /api/auth/login`
+
+Authentifie un utilisateur et retourne les tokens.
+
+**Request**
+
+```json
+{
+  "username": "admin",
+  "password": "admin123"
+}
+```
+
+**Response `200`**
+
+```json
+{
+  "tokenType": "Bearer",
+  "accessToken": "<jwt-access>",
+  "refreshToken": "<jwt-refresh>",
+  "expiresIn": 900
+}
+```
+
+**Erreurs**
+
+| Code | Cas |
+|---:|---|
+| `400` | Body invalide (champs manquants) |
+| `401` | Identifiants invalides |
+
+#### `POST /api/auth/refresh`
+
+Renouvelle une paire de jetons à partir d'un refresh token valide.
+
+**Request**
+
+```json
+{
+  "refreshToken": "<jwt-refresh>"
+}
+```
+
+**Response `200`** : même format que login.
+
+**Erreurs**
+
+| Code | Cas |
+|---:|---|
+| `400` | Body invalide |
+| `401` | Refresh token invalide, expiré, ou claim `type != refresh` |
+
+#### `GET /.well-known/jwks.json`
+
+Retourne la clé publique RSA au format JWKS pour les resource servers.
+
+---
+
+### 11.2 Filiere Service — `http://localhost:8081`
+
+Toutes les routes `/api/filieres/**` nécessitent un access token, sauf Swagger/OpenAPI.
+
+| Méthode | Endpoint | Rôle | Description | Statut succès |
+|---|---|---|---|---:|
+| `GET` | `/api/filieres` | `ADMIN` | Liste toutes les filières | `200` |
+| `GET` | `/api/filieres/{id}` | `USER`/`ADMIN` | Récupère une filière | `200` |
+| `POST` | `/api/filieres` | `ADMIN` | Crée une filière | `201` |
+| `PUT` | `/api/filieres/{id}` | `ADMIN` | Modifie une filière | `200` |
+| `DELETE` | `/api/filieres/{id}` | `ADMIN` | Supprime une filière | `204` |
+
+#### DTO requête
+
+```json
+{
+  "code": "DCC",
+  "libelle": "DevOps et Cloud Computing"
+}
+```
+
+Validation : `code` et `libelle` sont `@NotBlank`.
+
+#### DTO réponse
+
+```json
+{
+  "id": 1,
+  "code": "DCC",
+  "libelle": "DevOps et Cloud Computing"
+}
+```
+
+#### Erreurs métier
+
+| Code | Cas |
+|---:|---|
+| `400` | Validation DTO |
+| `401` | Token absent/invalide/expiré/mauvais type |
+| `403` | Rôle insuffisant |
+| `404` | Filière absente |
+| `409` | Code filière déjà utilisé |
+
+---
+
+### 11.3 Etudiant Service — `http://localhost:8082`
+
+| Méthode | Endpoint | Rôle | Description | Statut succès |
+|---|---|---|---|---:|
+| `GET` | `/api/etudiants` | `ADMIN` | Liste tous les étudiants enrichis | `200` |
+| `GET` | `/api/etudiants/{id}` | `USER`/`ADMIN` | Récupère un étudiant enrichi | `200` |
+| `POST` | `/api/etudiants` | `ADMIN` | Crée un étudiant | `201` |
+| `PUT` | `/api/etudiants/{id}` | `ADMIN` | Modifie un étudiant | `200` |
+| `DELETE` | `/api/etudiants/{id}` | `ADMIN` | Supprime un étudiant | `204` |
+
+#### DTO requête
+
+```json
+{
+  "nom": "EXEMPLE",
+  "prenom": "Ali",
+  "cne": "P123456789",
+  "filiereId": 1
+}
+```
+
+Validation : `nom`, `prenom`, `cne` sont `@NotBlank`; `filiereId` est `@NotNull`.
+
+#### DTO réponse enrichie
+
+```json
+{
+  "id": 1,
+  "nom": "EXEMPLE",
+  "prenom": "Ali",
+  "cne": "P123456789",
+  "filiere": {
+    "id": 1,
+    "code": "DCC",
+    "libelle": "DevOps et Cloud Computing",
+    "active": true
+  }
+}
+```
+
+#### Erreurs métier
+
+| Code | Cas |
+|---:|---|
+| `400` | Validation DTO |
+| `401` | Token absent/invalide/expiré/mauvais type |
+| `403` | Rôle insuffisant |
+| `404` | Étudiant absent |
+| `409` | CNE déjà utilisé |
+| `409` | Filière non synchronisée dans la projection |
+| `409` | Filière inactive (inscription interdite) |
+
+---
+
+### 11.4 Documentation OpenAPI / Swagger
+
+- Filière : [http://localhost:8081/swagger-ui/index.html](http://localhost:8081/swagger-ui/index.html)
+- Étudiant : [http://localhost:8082/swagger-ui/index.html](http://localhost:8082/swagger-ui/index.html)
+
+> Pour appeler les endpoints protégés depuis Swagger, utiliser le bouton Authorize avec `Bearer <accessToken>`.
+
+---
+
+## 12. Tests et résultats
+
+Les tests ci-dessous ont été réalisés localement avec Postman. Des tests HTTP distincts ont également été réalisés en sandbox.
 
 | Test | Situation | Attendu | Observé |
 |---|---|---:|---:|
@@ -272,15 +883,17 @@ Les tests ci-dessous ont été réalisés localement avec Postman. Les codes obs
 
 ### Scénario E1 — Propagation asynchrone
 
-1. Créer une filière et constater `CREATED`, puis sa présence dans la projection.
+1. Créer une filière et constater l'événement `CREATED`, puis sa présence dans `filieres_snapshot`.
 2. Créer un étudiant rattaché et lire sa réponse enrichie.
 3. Modifier la filière : `UPDATED` actualise la projection et le libellé dans la réponse Étudiant.
-4. Supprimer la filière : `DELETED` marque la projection `active=false` ; l'historique reste consultable.
+4. Supprimer la filière : `DELETED` marque la projection `active=false`; l'historique reste consultable.
 5. Vérifier qu'une nouvelle inscription sur cette filière est refusée avec `409`.
 
-Des contrôles supplémentaires ont montré le refus d'un CNE déjà utilisé et d'une filière non synchronisée (`409`).
+Contrôles complémentaires observés : refus d'un CNE déjà utilisé (`409`) et refus d'une filière non synchronisée (`409`).
 
-## 9. Captures des tests Postman
+---
+
+## 13. Captures des tests Postman
 
 Les captures ci-dessous illustrent les observations locales. Les valeurs de jetons ont été masquées dans les captures enregistrées ; les données de démonstration affichées, y compris le CNE, sont conservées pour le projet.
 
@@ -394,8 +1007,9 @@ Les captures ci-dessous illustrent les observations locales. Les valeurs de jeto
 
 Les autres captures sont disponibles dans [`docs/captures/`](docs/captures/).
 
-## 10. Captures IntelliJ et environnement
+---
 
+## 14. Captures IntelliJ et environnement
 
 <details>
 <summary><strong>Structure des trois services</strong></summary>
@@ -487,7 +1101,49 @@ Les autres captures sont disponibles dans [`docs/captures/`](docs/captures/).
 
 ![Projection dans MySQL](docs/captures/projection_mysql.png)
 
-</details> 
+</details>
 
 ---
 
+## 15. Dépannage
+
+| Symptôme | Cause probable | Vérification / solution |
+|---|---|---|
+| `401` sur API métier | Token absent, expiré, mauvaise audience/issuer, signature altérée, ou refresh token utilisé | Vérifier `Authorization: Bearer <accessToken>`, régénérer via login/refresh, vérifier issuer/JWKS |
+| `403` sur liste/création | Utilisateur authentifié sans rôle `ADMIN` | Utiliser le compte `admin` ou ajuster la règle métier |
+| `409 Filiere non synchronisee` | Projection absente dans `etudiant_db.filieres_snapshot` | Vérifier Kafka démarré, topic créé, `etudiant-service` actif, consumer group, puis consulter `sql/02_verifier_projection.sql` |
+| `409 Filiere inactive` | Filière supprimée côté Filière, projection marquée inactive | Comportement attendu ; créer/réactiver via flux métier prévu si nécessaire |
+| `409 CNE deja utilise` / `Code deja utilise` | Contrainte d'unicité métier | Utiliser une autre valeur |
+| Auth ne démarre pas | Clés RSA absentes ou mauvais répertoire de travail | Générer les clés et lancer Auth avec `auth-service` comme working directory |
+| Erreur JWKS côté métier | Auth non démarré ou mauvaise URL `security.jwks-uri` | Vérifier `http://localhost:9000/.well-known/jwks.json` |
+| Kafka ne démarre pas | `log.dirs` invalide, stockage non formaté, UUID changé | Vérifier config KRaft ; ne reformater qu'un stockage neuf |
+| Événement non consommé | Topic absent, mauvais bootstrap server, service étudiant arrêté | Vérifier topic, logs consumer, `group-id` |
+| MySQL access denied | Utilisateur/mot de passe non alignés | Vérifier `sql/01_initialisation.sql` et `application.yml` |
+
+---
+
+## 16. Limites et améliorations
+
+### Limites actuelles
+
+- Comptes utilisateurs en mémoire dans Auth (pas de persistance utilisateurs).
+- Pas de révocation réelle des JWT ; un token reste valide jusqu'à expiration.
+- Pas de gateway API / discovery service / config server (hors périmètre du mini-projet).
+- `ddl-auto: update` pratique en TP, mais risqué en production.
+- Gestion d'erreurs Kafka simple (log) ; pas de Dead Letter Topic/retry policy avancée.
+- Pas de tests automatisés intégrés (JUnit/Testcontainers) dans le dépôt.
+
+### Améliorations possibles
+
+- Ajouter Docker Compose pour MySQL, Kafka et les services.
+- Ajouter Testcontainers + tests d'intégration (sécurité, Kafka, projection).
+- Externaliser la configuration sensible (secrets, mots de passe) via variables d'environnement.
+- Ajouter une politique de retry/DLT Kafka et idempotence explicite côté consumer.
+- Ajouter un API Gateway et une observabilité (Prometheus/Grafana/OpenTelemetry).
+- Migrer la gestion des utilisateurs vers une base dédiée ou un IdP complet.
+
+---
+
+## 17. Conclusion
+
+Ce projet met en pratique une architecture microservices cohérente : séparation des responsabilités, sécurité stateless par JWT RS256, persistance par service, et communication asynchrone Kafka pour la synchronisation des filières. Le point clé est l'enrichissement des étudiants via une projection locale, qui évite le couplage synchrone entre services métier tout en illustrant les compromis de la cohérence éventuelle.
